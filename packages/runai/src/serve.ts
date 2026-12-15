@@ -50,29 +50,24 @@ function stripGguf(value: string): string {
 }
 
 async function resolveApiModel(requestedModel: string | undefined, fallbackPath: string): Promise<ResolvedApiModel> {
-  if (!requestedModel) {
-    return {
-      id: stripGguf(basename(fallbackPath)),
-      path: fallbackPath,
-    };
+  const fallbackId = stripGguf(basename(fallbackPath));
+  if (!requestedModel || !requestedModel.trim()) {
+    return { id: fallbackId, path: fallbackPath };
   }
 
   const token = requestedModel.trim();
-  if (!token) {
-    return {
-      id: stripGguf(basename(fallbackPath)),
-      path: fallbackPath,
-    };
-  }
 
-  if (token.includes("/") || token.endsWith(".gguf")) {
-    if (!isModelFilePresent(token)) {
-      throw new Error(`Model file not found: ${token}`);
-    }
-    return {
-      id: stripGguf(basename(token)),
-      path: token,
-    };
+  // 这里解析的是 HTTP 请求体里的 `model` 字段，属于不可信输入。
+  // 原实现把含 "/" 或以 .gguf 结尾的字符串直接当文件路径用，
+  // 而 isModelFilePresent() 只是 existsSync() —— 客户端可以指定本机任意
+  // 存在的文件（/etc/passwd、其他用户的模型目录…）交给推理后端打开。
+  // CLI 的 `--model <path>` 是本地用户的显式输入，由 resolveModelPath()
+  // 单独处理，不受这条限制。
+  if (token.includes("/") || token.includes("\\")) {
+    throw new Error(
+      "Paths are not allowed in the model field. Use an installed model id / filename, " +
+      "or pass the model path via --model when starting the server.",
+    );
   }
 
   const normalized = token.toLowerCase();
@@ -84,12 +79,18 @@ async function resolveApiModel(requestedModel: string | undefined, fallbackPath:
       return { id: first.id, path: first.path };
     }
     if (isModelFilePresent(fallbackPath)) {
-      return {
-        id: stripGguf(basename(fallbackPath)),
-        path: fallbackPath,
-      };
+      return { id: fallbackId, path: fallbackPath };
     }
     throw new Error("No installed models found for \"auto\". Use /v1/models to inspect available models.");
+  }
+
+  // /v1/models 会把启动时 --model 指定的默认模型以 fallbackId 列出，
+  // 必须能按这个 id（或带 .gguf 的文件名）解析回来，否则「列出却选不了」。
+  if (
+    (normalized === fallbackId.toLowerCase() || normalized === `${fallbackId.toLowerCase()}.gguf`) &&
+    isModelFilePresent(fallbackPath)
+  ) {
+    return { id: fallbackId, path: fallbackPath };
   }
 
   const match = installed.find((item) => {
